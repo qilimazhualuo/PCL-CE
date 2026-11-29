@@ -5,7 +5,10 @@ using LibGit2Sharp;
 using PCL.Core.App;
 using PCL.Core.App.Localization;
 using PCL.Core.IO;
+using PCL.Core.IO.Net.Http;
 using PCL.Core.UI;
+using PCL.Network;
+using PCL.Network.Loaders;
 using static PCL.Loading;
 
 namespace PCL;
@@ -65,7 +68,7 @@ public static partial class Modpack
         if (string.IsNullOrWhiteSpace(uri.Host))
             return false;
 
-        remoteUrl = candidate;
+        remoteUrl = _UnwrapGitProxyUrl(candidate);
         return true;
     }
 
@@ -99,9 +102,49 @@ public static partial class Modpack
         if (!TryParseGitRemoteUrl(remoteUrl, out var normalizedRemote))
             throw new Exception(Lang.Text("Minecraft.Download.Modpack.Git.InvalidUrl"));
 
-        _ValidateModpackTargetPath(instanceName);
+        var installContext = new GitModpackInstallContext(normalizedRemote, "", "");
+        var cloneIdentifier = $"Modpack:Git:Clone:{_GetGitModpackCacheKey(normalizedRemote)}";
+        _PruneInactiveGitModpackLoaders(cloneIdentifier);
+
+        var cloneLoader = new LoaderCombo<string>(
+            Lang.Text("Minecraft.Download.Modpack.Git.Stage.Clone"),
+            [
+                new LoaderTask<string, int>(
+                    Lang.Text("Minecraft.Download.Modpack.Git.Stage.Clone"),
+                    task => _CloneGitModpackCache(installContext, task))
+                {
+                    ProgressWeight = 8d
+                }
+            ])
+        {
+            Identifier = cloneIdentifier,
+            DisplayNameFactory = () => Lang.Text("Minecraft.Download.Modpack.Git.Stage.Clone")
+        };
+        LauncherCommon.RunInUi(CompNavigation.ShowTaskManager);
+        LoaderTaskbarAdd(cloneLoader);
+        cloneLoader.Start("");
+        cloneLoader.WaitForExit();
+        if (cloneLoader.State == LoadState.Aborted)
+            throw new CancelledException();
+        if (cloneLoader.State == LoadState.Failed)
+            throw cloneLoader.Error
+                ?? new Exception(Lang.Text("Minecraft.Download.Modpack.Git.CloneFailed", ""));
+
+        var contentRoot = installContext.ContentRoot
+            ?? throw new Exception(Lang.Text("Minecraft.Download.Modpack.Git.MissingVersionJson"));
+        var modrinthIndexPath = Path.Combine(contentRoot, "modrinth.index.json");
+        JsonObject? modrinthJson = null;
         var defaultName = _GuessInstanceNameFromRemote(normalizedRemote);
+        if (File.Exists(modrinthIndexPath))
+        {
+            modrinthJson = JsonNode.Parse(File.ReadAllText(modrinthIndexPath)) as JsonObject
+                ?? throw new Exception("Modrinth 整合包安装信息存在问题");
+            if (!string.IsNullOrWhiteSpace(modrinthJson["name"]?.ToString()))
+                defaultName = modrinthJson["name"]!.ToString();
+        }
+
         instanceName = _ResolveModpackInstanceName(instanceName, defaultName);
+        _ValidateModpackTargetPath(instanceName);
 
         var versionFolder =
             Path.Combine(GameFolders.mcFolderSelected!, "versions", instanceName)
@@ -115,48 +158,25 @@ public static partial class Modpack
             throw new CancelledException();
         }
 
+        installContext.InstanceName = instanceName;
+        installContext.VersionFolder = versionFolder;
+
         var loaderIdentifier = $"Modpack:Git:{instanceName}";
-        if (loaderTaskbar.Any(loaderItem => loaderItem.Identifier == loaderIdentifier))
+        _PruneInactiveGitModpackLoaders(loaderIdentifier);
+        if (loaderTaskbar.Any(loaderItem =>
+                loaderItem.Identifier == loaderIdentifier
+                && loaderItem.State == LoadState.Loading))
         {
             LauncherUi.Interaction?.ShowHint(
                 Lang.Text("Minecraft.Download.Modpack.Installing"),
                 NotificationType.Error);
+            LauncherCommon.RunInUi(CompNavigation.ShowTaskManager);
             throw new CancelledException();
         }
 
-        var installContext = new GitModpackInstallContext(
-            normalizedRemote,
-            instanceName,
-            versionFolder);
-
-        var loader = new LoaderCombo<string>(
-            Lang.Text("Minecraft.Download.Modpack.Git.Task.Install", instanceName),
-            [
-                new LoaderTask<string, int>(
-                    Lang.Text("Minecraft.Download.Modpack.Git.Stage.Clone"),
-                    task => _CloneGitModpackCache(installContext, task))
-                {
-                    ProgressWeight = 8d
-                },
-                new LoaderTask<string, int>(
-                    Lang.Text("Minecraft.Download.Modpack.Git.Stage.Prepare"),
-                    task => _MaterializeGitModpackInstance(installContext, task))
-                {
-                    ProgressWeight = 4d
-                }
-            ])
-        {
-            OnStateChanged = ModpackUi.OnInstallStateChanged,
-            DisplayNameFactory = () => Lang.Text(
-                "Minecraft.Download.Modpack.Git.Task.Install",
-                instanceName),
-            Identifier = loaderIdentifier
-        };
-        loader.Start(versionFolder);
-        LoaderTaskbarAdd(loader);
-        CompUi.Current?.RefreshDownloadButton();
-        LauncherCommon.RunInUi(CompNavigation.ShowTaskManager);
-        return loader;
+        return modrinthJson is not null
+            ? _StartGitModrinthInstall(installContext, modrinthJson, loaderIdentifier)
+            : _StartGitMirrorInstall(installContext, loaderIdentifier);
     }
 
     /// <summary>启动前同步 Git 整合包；无 Git 元数据则跳过。网络失败只提示，不阻断启动。</summary>
@@ -201,7 +221,20 @@ public static partial class Modpack
             repository.Reset(ResetMode.Hard, remoteTip);
 
             var contentRoot = _ResolveGitContentRoot(cachePath);
-            if (!string.IsNullOrEmpty(previousCommit)
+            var modrinthIndexPath = Path.Combine(contentRoot, "modrinth.index.json");
+            if (File.Exists(modrinthIndexPath))
+            {
+                _SyncGitModrinthPack(
+                    instance,
+                    versionFolder,
+                    contentRoot,
+                    modrinthIndexPath,
+                    previousCommit,
+                    remoteTip,
+                    repository,
+                    cachePath);
+            }
+            else if (!string.IsNullOrEmpty(previousCommit)
                 && repository.Lookup<Commit>(previousCommit) is { } oldCommit)
             {
                 _ApplyGitTreeChanges(
@@ -211,14 +244,15 @@ public static partial class Modpack
                     cachePath,
                     contentRoot,
                     versionFolder);
+                _EnsureVersionJsonFileName(versionFolder, instance.Name);
+                _EnsureGitModpackIndieSetup(versionFolder);
             }
             else
             {
                 _MirrorGitContentToInstance(cachePath, contentRoot, versionFolder);
+                _EnsureVersionJsonFileName(versionFolder, instance.Name);
+                _EnsureGitModpackIndieSetup(versionFolder);
             }
-
-            _EnsureVersionJsonFileName(versionFolder, instance.Name);
-            _EnsureGitModpackIndieSetup(versionFolder);
 
             States.Instance.GitBranch[versionFolder] = targetBranch;
             States.Instance.GitCommit[versionFolder] = remoteTip.Sha;
@@ -249,40 +283,178 @@ public static partial class Modpack
         context.CachePath = cachePath;
         Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
 
-        if (Repository.IsValid(cachePath))
+        try
         {
-            LauncherCommon.Log($"[ModPack] 复用 Git 缓存：{cachePath}");
-            using var repository = new Repository(cachePath);
-            _EnsureGitRemote(repository, context.RemoteUrl);
-            _FetchGitRepository(repository);
-            var branchName = _ResolveGitBranch(repository, null);
-            var tip = _GetRemoteTip(repository, branchName)
-                ?? repository.Head.Tip;
-            repository.Reset(ResetMode.Hard, tip);
-            context.BranchName = branchName;
-            context.CommitSha = tip.Sha;
-        }
-        else
-        {
-            if (Directory.Exists(cachePath))
-                Directories.DeleteDirectory(cachePath);
-
-            LauncherCommon.Log($"[ModPack] 克隆 Git 整合包：{context.RemoteUrl} → {cachePath}");
-            var cloneOptions = new CloneOptions
+            if (Repository.IsValid(cachePath))
             {
-                Checkout = true,
-                RecurseSubmodules = false
-            };
-            cloneOptions.FetchOptions.Depth = 1;
-            Repository.Clone(context.RemoteUrl, cachePath, cloneOptions);
+                LauncherCommon.Log($"[ModPack] 复用 Git 缓存：{cachePath}");
+                using var repository = new Repository(cachePath);
+                _EnsureGitRemote(repository, context.RemoteUrl);
+                _FetchGitRepository(repository, task);
+                var branchName = _ResolveGitBranch(repository, null);
+                var tip = _GetRemoteTip(repository, branchName)
+                    ?? repository.Head.Tip;
+                repository.Reset(ResetMode.Hard, tip);
+                context.BranchName = branchName;
+                context.CommitSha = tip.Sha;
+            }
+            else
+            {
+                if (Directory.Exists(cachePath))
+                    Directories.DeleteDirectory(cachePath);
 
-            using var repository = new Repository(cachePath);
-            context.BranchName = _ResolveGitBranch(repository, repository.Head.FriendlyName);
-            context.CommitSha = repository.Head.Tip.Sha;
+                LauncherCommon.Log($"[ModPack] 克隆 Git 整合包：{context.RemoteUrl} → {cachePath}");
+                _CloneGitRepository(context.RemoteUrl, cachePath, null, task);
+
+                using var repository = new Repository(cachePath);
+                context.BranchName = _ResolveGitBranch(repository, repository.Head.FriendlyName);
+                context.CommitSha = repository.Head.Tip.Sha;
+            }
+        }
+        catch (Exception ex)
+        {
+            LauncherCommon.Log(ex, $"[ModPack] 克隆 Git 整合包失败：{context.RemoteUrl}");
+            if (Directory.Exists(cachePath) && !Repository.IsValid(cachePath))
+            {
+                try
+                {
+                    Directories.DeleteDirectory(cachePath);
+                }
+                catch (Exception cleanupEx)
+                {
+                    LauncherCommon.Log(cleanupEx, $"[ModPack] 清理失败的 Git 缓存失败：{cachePath}");
+                }
+            }
+
+            throw new Exception(
+                Lang.Text("Minecraft.Download.Modpack.Git.CloneFailed", ex.Message),
+                ex);
         }
 
         context.ContentRoot = _ResolveGitContentRoot(cachePath);
         task.Progress = 1d;
+    }
+
+    private static LoaderCombo<string> _StartGitMirrorInstall(
+        GitModpackInstallContext context,
+        string loaderIdentifier)
+    {
+        var loader = new LoaderCombo<string>(
+            Lang.Text("Minecraft.Download.Modpack.Git.Task.Install", context.InstanceName),
+            [
+                new LoaderTask<string, int>(
+                    Lang.Text("Minecraft.Download.Modpack.Git.Stage.Prepare"),
+                    task => _MaterializeGitModpackInstance(context, task))
+                {
+                    ProgressWeight = 4d
+                }
+            ])
+        {
+            OnStateChanged = ModpackUi.OnInstallStateChanged,
+            DisplayNameFactory = () => Lang.Text(
+                "Minecraft.Download.Modpack.Git.Task.Install",
+                context.InstanceName),
+            Identifier = loaderIdentifier
+        };
+        LauncherCommon.RunInUi(CompNavigation.ShowTaskManager);
+        LoaderTaskbarAdd(loader);
+        CompUi.Current?.RefreshDownloadButton();
+        loader.Start(context.VersionFolder);
+        return loader;
+    }
+
+    private static LoaderCombo<string> _StartGitModrinthInstall(
+        GitModpackInstallContext context,
+        JsonObject modrinthJson,
+        string loaderIdentifier)
+    {
+        var dependencies = modrinthJson["dependencies"] as JsonObject
+            ?? throw new Exception("Modrinth 整合包未提供 Minecraft 版本信息");
+        if (dependencies["minecraft"] is null)
+            throw new Exception("Modrinth 整合包未提供 Minecraft 版本信息");
+
+        var loaderVersions = _ParseModrinthDependencies(dependencies);
+        var contentRoot = context.ContentRoot!;
+        var installLoaders = new List<LoaderBase>
+        {
+            new LoaderTask<string, int>(
+                Lang.Text("Minecraft.Download.Modpack.Stage.ExtractModpack"),
+                task =>
+                {
+                    Directory.CreateDirectory(context.VersionFolder);
+                    CopyOverrideDirectory(
+                        Path.Combine(contentRoot, "overrides"),
+                        context.VersionFolder,
+                        task,
+                        0.8d);
+                    CopyOverrideDirectory(
+                        Path.Combine(contentRoot, "client-overrides"),
+                        context.VersionFolder,
+                        task,
+                        0.2d);
+                    _EnsureDefaultGitIgnore(context.VersionFolder);
+                })
+            {
+                ProgressWeight = 2d
+            }
+        };
+
+        var fileList = _BuildModrinthDownloadFiles(
+            modrinthJson,
+            context.InstanceName,
+            loaderVersions.MinecraftVersion,
+            loaderVersions.ModLoader);
+        if (fileList.Count > 0)
+            installLoaders.Add(
+                new LoaderDownload(
+                    Lang.Text("Minecraft.Download.Modpack.Stage.DownloadAdditions"),
+                    fileList)
+                {
+                    ProgressWeight = fileList.Count * 1.5d
+                });
+
+        var request = new McInstallRequest
+        {
+            targetInstanceName = context.InstanceName,
+            targetInstanceFolder = context.VersionFolder,
+            minecraftName = loaderVersions.MinecraftVersion,
+            forgeVersion = loaderVersions.ForgeVersion,
+            neoForgeVersion = loaderVersions.NeoForgeVersion,
+            fabricVersion = loaderVersions.FabricVersion
+        };
+        var mergeLoaders = ModpackUi.CreateInstallLoader(request);
+        var loaders = _CreateModrinthLoaderList(
+            installLoaders,
+            mergeLoaders,
+            context.RemoteUrl,
+            modrinthJson,
+            context.InstanceName,
+            null,
+            null);
+        loaders.Add(
+            new LoaderTask<string, int>(
+                Lang.Text("Minecraft.Download.Modpack.Git.Stage.Prepare"),
+                _ => _WriteGitModpackMetadata(context))
+            {
+                ProgressWeight = 0.1d,
+                show = false
+            });
+
+        var loader = new LoaderCombo<string>(
+            Lang.Text("Minecraft.Download.Modpack.Git.Task.Install", context.InstanceName),
+            loaders)
+        {
+            OnStateChanged = ModpackUi.OnInstallStateChanged,
+            DisplayNameFactory = () => Lang.Text(
+                "Minecraft.Download.Modpack.Git.Task.Install",
+                context.InstanceName),
+            Identifier = loaderIdentifier
+        };
+        LauncherCommon.RunInUi(CompNavigation.ShowTaskManager);
+        LoaderTaskbarAdd(loader);
+        CompUi.Current?.RefreshDownloadButton();
+        loader.Start(context.VersionFolder);
+        return loader;
     }
 
     private static void _MaterializeGitModpackInstance(
@@ -304,18 +476,88 @@ public static partial class Modpack
 
         _EnsureGitModpackIndieSetup(context.VersionFolder);
         _EnsureDefaultGitIgnore(context.VersionFolder);
+        _WriteGitModpackMetadata(context);
 
+        task.Progress = 1d;
+        LauncherCommon.Log(
+            $"[ModPack] Git 整合包已安装：{context.InstanceName} @ {context.CommitSha}");
+    }
+
+    private static void _WriteGitModpackMetadata(GitModpackInstallContext context)
+    {
         States.Instance.GitRemote[context.VersionFolder] = context.RemoteUrl;
         States.Instance.GitBranch[context.VersionFolder] = context.BranchName ?? "";
         States.Instance.GitCommit[context.VersionFolder] = context.CommitSha ?? "";
         States.Instance.ModpackSource[context.VersionFolder] = "Git";
         States.Instance.ModpackVersion[context.VersionFolder] =
             string.IsNullOrEmpty(context.CommitSha) ? "" : context.CommitSha[..7];
-        States.Instance.ModpackId[context.VersionFolder] = "";
-
-        task.Progress = 1d;
+        if (string.IsNullOrEmpty(States.Instance.ModpackId[context.VersionFolder]))
+            States.Instance.ModpackId[context.VersionFolder] = "";
         LauncherCommon.Log(
-            $"[ModPack] Git 整合包已安装：{context.InstanceName} @ {context.CommitSha}");
+            $"[ModPack] 已写入 Git 整合包元数据：{context.InstanceName} @ {context.CommitSha}");
+    }
+
+    private static void _SyncGitModrinthPack(
+        McInstance instance,
+        string versionFolder,
+        string contentRoot,
+        string modrinthIndexPath,
+        string previousCommit,
+        Commit remoteTip,
+        Repository repository,
+        string cachePath)
+    {
+        var overridesRoot = Path.Combine(contentRoot, "overrides");
+        var clientOverridesRoot = Path.Combine(contentRoot, "client-overrides");
+        if (!string.IsNullOrEmpty(previousCommit)
+            && repository.Lookup<Commit>(previousCommit) is { } oldCommit)
+        {
+            _ApplyGitTreeChanges(
+                repository,
+                oldCommit.Tree,
+                remoteTip.Tree,
+                cachePath,
+                contentRoot,
+                versionFolder,
+                "overrides/");
+            _ApplyGitTreeChanges(
+                repository,
+                oldCommit.Tree,
+                remoteTip.Tree,
+                cachePath,
+                contentRoot,
+                versionFolder,
+                "client-overrides/");
+        }
+        else
+        {
+            if (Directory.Exists(overridesRoot))
+                Files.CopyDirectory(overridesRoot, versionFolder);
+            if (Directory.Exists(clientOverridesRoot))
+                Files.CopyDirectory(clientOverridesRoot, versionFolder);
+        }
+
+        var modrinthJson = JsonNode.Parse(File.ReadAllText(modrinthIndexPath)) as JsonObject
+            ?? throw new Exception("Modrinth 整合包安装信息存在问题");
+        var dependencies = modrinthJson["dependencies"] as JsonObject
+            ?? throw new Exception("Modrinth 整合包未提供 Minecraft 版本信息");
+        var loaderVersions = _ParseModrinthDependencies(dependencies);
+        var fileList = _BuildModrinthDownloadFiles(
+            modrinthJson,
+            instance.Name,
+            loaderVersions.MinecraftVersion,
+            loaderVersions.ModLoader);
+        if (fileList.Count == 0)
+            return;
+
+        var downloadLoader = new LoaderDownload(
+            Lang.Text("Minecraft.Download.Modpack.Stage.DownloadAdditions"),
+            fileList)
+        {
+            ProgressWeight = fileList.Count * 1.5d
+        };
+        downloadLoader.WaitForExit();
+        _EnsureGitModpackIndieSetup(versionFolder);
     }
 
     private static void _CloneOrOpenGitCache(
@@ -330,6 +572,17 @@ public static partial class Modpack
         if (Directory.Exists(cachePath))
             Directories.DeleteDirectory(cachePath);
 
+        _CloneGitRepository(remoteUrl, cachePath, branch, task);
+        if (task is not null)
+            task.Progress = Math.Max(task.Progress, 0.5d);
+    }
+
+    private static void _CloneGitRepository(
+        string remoteUrl,
+        string cachePath,
+        string? branch,
+        LoaderTask<string, int>? task)
+    {
         var cloneOptions = new CloneOptions
         {
             Checkout = true,
@@ -337,8 +590,84 @@ public static partial class Modpack
             BranchName = string.IsNullOrWhiteSpace(branch) ? null : branch
         };
         cloneOptions.FetchOptions.Depth = 1;
+        _ApplyGitProxyOptions(cloneOptions.FetchOptions.ProxyOptions, remoteUrl);
+        if (task is not null)
+        {
+            cloneOptions.FetchOptions.OnTransferProgress = progress =>
+            {
+                if (progress.ReceivedObjects <= 0 || progress.TotalObjects <= 0)
+                    return !task.IsAborted;
+
+                task.Progress = Math.Clamp(
+                    0.05d + 0.9d * progress.ReceivedObjects / progress.TotalObjects,
+                    0.05d,
+                    0.95d);
+                return !task.IsAborted;
+            };
+        }
+
         Repository.Clone(remoteUrl, cachePath, cloneOptions);
-        task?.Progress = 0.5d;
+    }
+
+    private static void _PruneInactiveGitModpackLoaders(string loaderIdentifier)
+    {
+        foreach (var staleLoader in loaderTaskbar
+                     .Where(loaderItem =>
+                         loaderItem.Identifier == loaderIdentifier
+                         && loaderItem.State != LoadState.Loading)
+                     .ToList())
+        {
+            loaderTaskbar.Remove(staleLoader);
+            LauncherCommon.Log(
+                $"[Taskbar] 已清理结束的 Git 整合包任务：{staleLoader.name}（{staleLoader.State}）");
+        }
+    }
+
+    private static string _UnwrapGitProxyUrl(string remoteUrl)
+    {
+        foreach (var marker in new[]
+                 {
+                     "https://github.com/",
+                     "http://github.com/",
+                     "https://www.github.com/",
+                     "https://gitlab.com/",
+                     "http://gitlab.com/"
+                 })
+        {
+            var markerIndex = remoteUrl.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (markerIndex > 0)
+                return remoteUrl[markerIndex..].TrimEnd('/');
+        }
+
+        return remoteUrl.TrimEnd('/');
+    }
+
+    private static void _ApplyGitProxyOptions(ProxyOptions proxyOptions, string remoteUrl)
+    {
+        try
+        {
+            if (!Uri.TryCreate(remoteUrl, UriKind.Absolute, out var destination))
+            {
+                proxyOptions.ProxyType = ProxyType.Auto;
+                return;
+            }
+
+            var proxyAddress = HttpProxyManager.Instance.GetProxy(destination);
+            if (proxyAddress is null || HttpProxyManager.Instance.IsBypassed(destination))
+            {
+                proxyOptions.ProxyType = ProxyType.Auto;
+                return;
+            }
+
+            LauncherCommon.Log($"[ModPack] Git 使用代理：{proxyAddress}");
+            proxyOptions.ProxyType = ProxyType.Specified;
+            proxyOptions.Url = proxyAddress.ToString();
+        }
+        catch (Exception ex)
+        {
+            LauncherCommon.Log(ex, "[ModPack] 解析 Git 代理失败，回退 Auto");
+            proxyOptions.ProxyType = ProxyType.Auto;
+        }
     }
 
     private static void _EnsureGitRemote(Repository repository, string remoteUrl)
@@ -358,20 +687,35 @@ public static partial class Modpack
         }
     }
 
-    private static void _FetchGitRepository(Repository repository)
+    private static void _FetchGitRepository(
+        Repository repository,
+        LoaderTask<string, int>? task = null)
     {
-        var refSpecs = repository.Network.Remotes["origin"].FetchRefSpecs
-            .Select(spec => spec.Specification);
-        Commands.Fetch(
-            repository,
-            "origin",
-            refSpecs,
-            new FetchOptions
+        var remote = repository.Network.Remotes["origin"]
+            ?? throw new Exception(Lang.Text("Minecraft.Download.Modpack.Git.RemoteTipMissing"));
+        var refSpecs = remote.FetchRefSpecs.Select(spec => spec.Specification);
+        var fetchOptions = new FetchOptions
+        {
+            TagFetchMode = TagFetchMode.None,
+            Depth = 1
+        };
+        _ApplyGitProxyOptions(fetchOptions.ProxyOptions, remote.Url);
+        if (task is not null)
+        {
+            fetchOptions.OnTransferProgress = progress =>
             {
-                TagFetchMode = TagFetchMode.None,
-                Depth = 1
-            },
-            null);
+                if (progress.ReceivedObjects <= 0 || progress.TotalObjects <= 0)
+                    return !task.IsAborted;
+
+                task.Progress = Math.Clamp(
+                    0.1d + 0.8d * progress.ReceivedObjects / progress.TotalObjects,
+                    0.1d,
+                    0.95d);
+                return !task.IsAborted;
+            };
+        }
+
+        Commands.Fetch(repository, "origin", refSpecs, fetchOptions, null);
     }
 
     private static string _ResolveGitBranch(Repository repository, string? preferredBranch)
@@ -428,16 +772,18 @@ public static partial class Modpack
         Tree newTree,
         string cachePath,
         string contentRoot,
-        string versionFolder)
+        string versionFolder,
+        string? managedPrefix = null)
     {
         var changes = repository.Diff.Compare<TreeChanges>(oldTree, newTree);
         var contentPrefix = _GetContentPrefix(cachePath, contentRoot);
 
         foreach (var change in changes)
         {
-            if (!_TryMapRepoPathToInstanceRelative(
+            if (!_TryMapManagedGitPath(
                     change.Path,
                     contentPrefix,
+                    managedPrefix,
                     out var relativePath))
                 continue;
             if (_IsGitSyncIgnoredPath(relativePath))
@@ -455,9 +801,10 @@ public static partial class Modpack
                     break;
                 case ChangeKind.Renamed:
                     if (!string.IsNullOrEmpty(change.OldPath)
-                        && _TryMapRepoPathToInstanceRelative(
+                        && _TryMapManagedGitPath(
                             change.OldPath,
                             contentPrefix,
+                            managedPrefix,
                             out var oldRelative)
                         && !_IsGitSyncIgnoredPath(oldRelative))
                     {
@@ -475,6 +822,29 @@ public static partial class Modpack
                     break;
             }
         }
+    }
+
+    private static bool _TryMapManagedGitPath(
+        string repoPath,
+        string contentPrefix,
+        string? managedPrefix,
+        out string relativePath)
+    {
+        relativePath = "";
+        if (!_TryMapRepoPathToInstanceRelative(repoPath, contentPrefix, out var mappedPath))
+            return false;
+
+        if (string.IsNullOrEmpty(managedPrefix))
+        {
+            relativePath = mappedPath;
+            return true;
+        }
+
+        if (!mappedPath.StartsWith(managedPrefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        relativePath = mappedPath[managedPrefix.Length..];
+        return relativePath.Length > 0;
     }
 
     private static void _MirrorGitContentToInstance(
@@ -705,12 +1075,16 @@ public static partial class Modpack
         return false;
     }
 
+    private static string _GetGitModpackCacheKey(string remoteUrl)
+    {
+        return Convert
+            .ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(remoteUrl.Trim().ToLowerInvariant())))
+            .ToLowerInvariant()[..16];
+    }
+
     private static string _GetGitModpackCachePath(string remoteUrl)
     {
-        var hash = Convert
-            .ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(remoteUrl.Trim().ToLowerInvariant())))
-            .ToLowerInvariant();
-        return Path.Combine(Paths.SharedLocalData, "GitModpacks", hash[..16]);
+        return Path.Combine(Paths.SharedLocalData, "GitModpacks", _GetGitModpackCacheKey(remoteUrl));
     }
 
     private static string _GuessInstanceNameFromRemote(string remoteUrl)
@@ -751,8 +1125,8 @@ public static partial class Modpack
         string versionFolder)
     {
         public string RemoteUrl { get; } = remoteUrl;
-        public string InstanceName { get; } = instanceName;
-        public string VersionFolder { get; } = versionFolder;
+        public string InstanceName { get; set; } = instanceName;
+        public string VersionFolder { get; set; } = versionFolder;
         public string? CachePath { get; set; }
         public string? ContentRoot { get; set; }
         public string? BranchName { get; set; }
