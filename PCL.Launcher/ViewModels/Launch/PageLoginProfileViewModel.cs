@@ -68,7 +68,8 @@ public partial class PageLoginProfileViewModel : ViewModelBase
         {
             var isEmpty = Profiles.Count == 0;
             ShowSelectHint = !isEmpty;
-            ShowMicrosoftHint = isEmpty;
+            // 本机构建不强制正版先行，空档案时只提示「新建并选择」
+            ShowMicrosoftHint = false;
             ShowCreateHint = isEmpty;
             if (isEmpty)
                 States.Hint.LaunchWithProfile = true;

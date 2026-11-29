@@ -687,20 +687,8 @@ public partial class PageInstanceSetupViewModel : ViewModelBase
 
     public static bool CanCreateOtherProfile()
     {
-#if DEBUG || DEBUGCI
+        // 本机构建：允许直接创建离线 / 外置登录档案，不强制先验正版。
         return true;
-#else
-        try
-        {
-            return ProfileService.HasMicrosoftProfile
-                   || (Lang.IsFeaturesUnrestricted && ProfileService.Profiles.Count > 0)
-                   || !NetworkHelper.IsNetworkAvailable();
-        }
-        catch
-        {
-            return false;
-        }
-#endif
     }
 
     public async Task<bool> ApplyRendererAsync(int index)
