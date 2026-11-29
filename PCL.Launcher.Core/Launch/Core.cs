@@ -13,6 +13,7 @@ public static partial class GameLaunch
 
     public const string LaunchStageLoginId = "Launch:Login";
     public const string LaunchStageGetJavaId = "Launch:GetJava";
+    public const string LaunchStageGitPackSyncId = "Launch:GitPackSync";
     public const string LaunchStageCompleteFilesId = "Launch:CompleteFiles";
     public const string LaunchStageGetArgumentsId = "Launch:GetArguments";
     public const string LaunchStageExtractNativesId = "Launch:ExtractNatives";
@@ -461,6 +462,18 @@ public static partial class GameLaunch
                 DisplayNameFactory = () => Lang.Text("Minecraft.Launch.Stage.GetJava")
             },
             mcLoginLoader,
+            new Loading.LoaderTask<int, int>(
+                Lang.Text("Minecraft.Launch.Stage.GitPackSync"),
+                _ =>
+                {
+                    if (InstanceList.McMcInstanceSelected is { } instance)
+                        Modpack.SyncGitModpackBeforeLaunch(instance);
+                })
+            {
+                ProgressWeight = 3d,
+                Identifier = LaunchStageGitPackSyncId,
+                DisplayNameFactory = () => Lang.Text("Minecraft.Launch.Stage.GitPackSync")
+            },
             new Loading.LoaderCombo<string>(
                 Lang.Text("Minecraft.Launch.Stage.CompleteFiles"),
                 skipClientDownloads

@@ -1980,6 +1980,7 @@
     <sys:String x:Key="Main.FileDrag.SaveInvalid">The imported save is missing level.dat!</sys:String>
     <sys:String x:Key="Main.FileDrag.SaveNotFound">The archive does not contain an importable Minecraft save!</sys:String>
     <sys:String x:Key="Main.FileDrag.UnknownOperation">PCL CE cannot determine which file drag operation to perform...</sys:String>
+    <sys:String x:Key="Main.FileDrag.GitModpackDetected">Git modpack URL detected, installing: {0}</sys:String>
 
     <!-- Minecraft -->
 
@@ -2087,6 +2088,14 @@
     <sys:String x:Key="Minecraft.Download.Modpack.UnknownArchiveStructure">No suitable file structure was found. This may not be a Minecraft archive.</sys:String>
     <sys:String x:Key="Minecraft.Download.Modpack.UnknownLoader">Cannot install modpack, unknown mod loader {0} (version {1})!</sys:String>
     <sys:String x:Key="Minecraft.Download.Modpack.UnsupportedArchive">Failed to open the modpack file. The file may be corrupted or in an unsupported archive format.</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.InvalidUrl">This is not a valid Git repository URL!</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.CloneFailed">Failed to install modpack from Git: {0}</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Task.Install">Git modpack install: {0}</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Stage.Clone">Clone Git repository</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Stage.Prepare">Write instance files</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.InstanceExists">Instance "{0}" already exists and cannot be installed from Git again!</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.MissingVersionJson">No usable instance JSON was found in the Git repository, so installation cannot continue!</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.RemoteTipMissing">Could not resolve the latest commit on the Git remote branch.</sys:String>
 
     <!-- Minecraft.Download.Modpack.Stage -->
 
@@ -2361,7 +2370,10 @@
 
     <!-- Minecraft.Launch.Stage -->
 
+    <sys:String x:Key="Minecraft.Launch.Stage.GitPackSync">Sync Git modpack</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.CompleteFiles">Complete files</sys:String>
+    <sys:String x:Key="Minecraft.Launch.GitPack.Updated">Git modpack updated to {0}</sys:String>
+    <sys:String x:Key="Minecraft.Launch.GitPack.SyncFailed">Git modpack sync failed (launch continues): {0}</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.CustomCommand">Execute custom command</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.End">End processing</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.ExtractNatives">Extract natives</sys:String>

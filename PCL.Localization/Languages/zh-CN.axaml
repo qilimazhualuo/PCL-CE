@@ -1980,6 +1980,7 @@
     <sys:String x:Key="Main.FileDrag.SaveInvalid">导入后的存档缺少 level.dat！</sys:String>
     <sys:String x:Key="Main.FileDrag.SaveNotFound">压缩包内没有可导入的 Minecraft 存档！</sys:String>
     <sys:String x:Key="Main.FileDrag.UnknownOperation">PCL CE 无法确定应当执行的文件拖拽操作……</sys:String>
+    <sys:String x:Key="Main.FileDrag.GitModpackDetected">检测到 Git 整合包地址，开始安装：{0}</sys:String>
 
     <!-- Minecraft -->
 
@@ -2087,6 +2088,14 @@
     <sys:String x:Key="Minecraft.Download.Modpack.UnknownArchiveStructure">未能找到适合的文件结构，这可能不是一个 MC 压缩包</sys:String>
     <sys:String x:Key="Minecraft.Download.Modpack.UnknownLoader">无法安装整合包，其中出现了未知的模组加载器 {0}（版本为 {1}）！</sys:String>
     <sys:String x:Key="Minecraft.Download.Modpack.UnsupportedArchive">打开整合包文件失败，文件可能损坏或为不支持的压缩包格式</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.InvalidUrl">这不是有效的 Git 仓库地址！</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.CloneFailed">从 Git 安装整合包失败：{0}</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Task.Install">Git 整合包安装：{0}</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Stage.Clone">克隆 Git 仓库</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.Stage.Prepare">写入实例文件</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.InstanceExists">实例「{0}」已存在，无法从 Git 重复安装！</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.MissingVersionJson">Git 仓库中未找到可用的实例 JSON（版本清单），无法完成安装！</sys:String>
+    <sys:String x:Key="Minecraft.Download.Modpack.Git.RemoteTipMissing">无法获取 Git 远程分支最新提交。</sys:String>
 
     <!-- Minecraft.Download.Modpack.Stage -->
 
@@ -2361,7 +2370,10 @@
 
     <!-- Minecraft.Launch.Stage -->
 
+    <sys:String x:Key="Minecraft.Launch.Stage.GitPackSync">同步 Git 整合包</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.CompleteFiles">补全文件</sys:String>
+    <sys:String x:Key="Minecraft.Launch.GitPack.Updated">Git 整合包已更新到 {0}</sys:String>
+    <sys:String x:Key="Minecraft.Launch.GitPack.SyncFailed">Git 整合包同步失败（将继续启动）：{0}</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.CustomCommand">执行自定义命令</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.End">结束处理</sys:String>
     <sys:String x:Key="Minecraft.Launch.Stage.ExtractNatives">解压文件</sys:String>

@@ -363,5 +363,8 @@ public static partial class States
         [ConfigItem<string>("VersionModpackVersion", "")] public partial ArgConfig<string> ModpackVersion { get; }
         [ConfigItem<string>("VersionModpackSource", "")] public partial ArgConfig<string> ModpackSource { get; }
         [ConfigItem<string>("VersionModpackId", "")] public partial ArgConfig<string> ModpackId { get; }
+        [ConfigItem<string>("VersionGitRemote", "")] public partial ArgConfig<string> GitRemote { get; }
+        [ConfigItem<string>("VersionGitBranch", "")] public partial ArgConfig<string> GitBranch { get; }
+        [ConfigItem<string>("VersionGitCommit", "")] public partial ArgConfig<string> GitCommit { get; }
     }
 }

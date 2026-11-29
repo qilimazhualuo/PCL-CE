@@ -48,6 +48,7 @@ public sealed class FileDragHandler
             {
                 e.DragEffects = text.StartsWith(AuthlibPrefix, StringComparison.Ordinal)
                     || text.StartsWith("file:///", StringComparison.Ordinal)
+                    || Modpack.TryParseGitRemoteUrl(text, out _)
                         ? DragDropEffects.Copy
                         : DragDropEffects.None;
                 return;
@@ -84,6 +85,13 @@ public sealed class FileDragHandler
                     e.DragEffects = DragDropEffects.Copy;
                     var path = new Uri(text).LocalPath;
                     await HandleFiles([path]);
+                    return;
+                }
+
+                if (Modpack.TryParseGitRemoteUrl(text, out var gitRemoteUrl))
+                {
+                    e.DragEffects = DragDropEffects.Copy;
+                    InstallGitModpack(gitRemoteUrl);
                     return;
                 }
             }
@@ -233,6 +241,13 @@ public sealed class FileDragHandler
 
             case ".txt" or ".log":
             {
+                if (extension == ".txt"
+                    && Modpack.TryReadGitRemoteFromTextFile(paths[0], out var gitRemoteUrl))
+                {
+                    InstallGitModpack(gitRemoteUrl);
+                    return;
+                }
+
                 AnalyzeCrashReport(paths[0]);
                 return;
             }
@@ -581,5 +596,32 @@ public sealed class FileDragHandler
                 }
             },
             "FileDragModpack");
+    }
+
+    private static void InstallGitModpack(string remoteUrl)
+    {
+        LogWrapper.Info("UI", $"拖入 Git 整合包地址，开始安装：{remoteUrl}");
+        HintService.Show(Hints.Info(Lang.Text("Main.FileDrag.GitModpackDetected", remoteUrl)));
+        Basics.RunInNewThread(
+            () =>
+            {
+                try
+                {
+                    Modpack.ModpackInstallFromGit(remoteUrl);
+                }
+                catch (CancelledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    LogWrapper.Error(ex, "UI", $"安装 Git 整合包失败：{remoteUrl}");
+                    HintService.Show(
+                        Hints.Error(
+                            Lang.Text(
+                                "Minecraft.Download.Modpack.Git.CloneFailed",
+                                ex.Message)));
+                }
+            },
+            "FileDragGitModpack");
     }
 }
